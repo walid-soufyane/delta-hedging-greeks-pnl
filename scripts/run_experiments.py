@@ -20,7 +20,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from dhedge import (Option, attribute, black_scholes as bs, expected_shortfall,  # noqa: E402
-                    paths, simulate_hedge, value_at_risk, vol_carry_prediction)
+                    paths, simulate_hedge, value_at_risk, vol_carry_prediction, whalley_wilmott_band)
 
 ROOT = Path(__file__).resolve().parents[1]
 FIG, RES = ROOT / "figures", ROOT / "results"
@@ -245,18 +245,25 @@ def exp_costs(n_paths):
         res = simulate_hedge(S, t, opt, R, SIG_IMP, band=band, tc=tc)
         rows.append({"rule": "band", "param": f"|Δ gap| > {band}", "risk": (res.pnl + res.total_costs).std(),
                      "cost": res.total_costs.mean(), "trades": res.n_trades.mean(), "pnl_std": res.pnl.std()})
+    for gamma_ra in (30.0, 10.0, 3.0, 1.0, 0.3, 0.1, 0.03, 0.01):
+        ww = whalley_wilmott_band(S, t, opt, R, SIG_IMP, tc=tc, risk_aversion=gamma_ra)
+        res = simulate_hedge(S, t, opt, R, SIG_IMP, band=ww, tc=tc)
+        rows.append({"rule": "whalley-wilmott", "param": f"risk aversion {gamma_ra}", "risk": (res.pnl + res.total_costs).std(),
+                     "cost": res.total_costs.mean(), "trades": res.n_trades.mean(), "pnl_std": res.pnl.std()})
     df = pd.DataFrame(rows)
 
     fig, ax = plt.subplots(figsize=(7, 4.2))
-    for rule, c, lab in (("time", BLUE, "rebalance on a fixed clock"), ("band", ORANGE, "rebalance when delta drifts past a band")):
+    for rule, c, lab in (("time", BLUE, "rebalance on a fixed clock"),
+                         ("band", ORANGE, "fixed delta band"),
+                         ("whalley-wilmott", AQUA, "Whalley–Wilmott band (width ∝ Γ^(2/3))")):
         d = df[df.rule == rule]
         ax.plot(d.risk, d.cost, "o-", color=c, ms=6, label=lab)
     ax.set_title("Cost of hedging vs residual risk (10 bp costs)")
     ax.set_xlabel("Hedging error: std of P&L before costs ($)")
     ax.set_ylabel("Expected transaction costs ($)")
     ax.legend()
-    ax.annotate("better", xy=(0.06, 0.08), xycoords="axes fraction", color=INK2,
-                xytext=(0.2, 0.25), arrowprops=dict(arrowstyle="->", color=INK2))
+    ax.annotate("better", xy=(0.02, 0.04), xycoords="axes fraction", color=INK2,
+                xytext=(0.1, 0.2), arrowprops=dict(arrowstyle="->", color=INK2))
     save(fig, "fig6_costs_frontier.png")
     df.to_csv(RES / "costs_frontier.csv", index=False)
     return df
@@ -300,9 +307,14 @@ def exp_model_risk(n_paths):
 # =============================================================================
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--quick", action="store_true", help="fewer paths, for a smoke test")
+    ap.add_argument("--quick", action="store_true",
+                    help="fewer paths, written to build/quick/ so committed results stay intact")
     args = ap.parse_args()
     P = 2000 if args.quick else 20000
+    if args.quick:
+        global FIG, RES
+        FIG = RES = ROOT / "build" / "quick"
+        FIG.mkdir(parents=True, exist_ok=True)
     FIG.mkdir(exist_ok=True)
     RES.mkdir(exist_ok=True)
 
