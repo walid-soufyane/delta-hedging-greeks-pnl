@@ -88,3 +88,25 @@ def test_rejects_mismatched_grid():
     S, t = _gbm(n_paths=5)
     with pytest.raises(ValueError):
         simulate_hedge(S, t, Option(K, 2 * T), R, SIG)
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(strike=100, maturity=T, kind="straddle"),
+    dict(strike=-1, maturity=T),
+    dict(strike=100, maturity=0.0),
+    dict(strike=100, maturity=T, quantity=0.0),
+])
+def test_option_validation(kwargs):
+    with pytest.raises(ValueError):
+        Option(**kwargs)
+
+
+def test_engine_rejects_bad_inputs():
+    S, t = _gbm(n_paths=5)
+    opt = Option(K, T)
+    with pytest.raises(ValueError):
+        simulate_hedge(S, t, opt, R, SIG, tc=-0.001)
+    with pytest.raises(ValueError):
+        simulate_hedge(-S, t, opt, R, SIG)
+    with pytest.raises(ValueError):
+        simulate_hedge(S, t, opt, R, SIG, rebalance_every=0)

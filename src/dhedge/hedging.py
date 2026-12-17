@@ -33,6 +33,16 @@ class Option:
     kind: str = "call"
     quantity: float = -1.0  # negative = short (the classic "sold an option, hedge it" desk)
 
+    def __post_init__(self):
+        if self.kind not in ("call", "put"):
+            raise ValueError(f"kind must be 'call' or 'put', got {self.kind!r}")
+        if not self.strike > 0:
+            raise ValueError("strike must be positive")
+        if not self.maturity > 0:
+            raise ValueError("maturity must be positive")
+        if self.quantity == 0:
+            raise ValueError("quantity must be non-zero")
+
     def payoff(self, S_T):
         S_T = np.asarray(S_T, float)
         intrinsic = np.maximum(S_T - self.strike, 0.0) if self.kind == "call" else np.maximum(self.strike - S_T, 0.0)
@@ -99,6 +109,12 @@ def simulate_hedge(S: np.ndarray, t: np.ndarray, option: Option, r: float, mark_
         raise ValueError("the time grid must end at the option maturity")
     if rebalance_every < 1:
         raise ValueError("rebalance_every must be >= 1")
+    if tc < 0:
+        raise ValueError("tc must be non-negative")
+    if np.any(S <= 0):
+        raise ValueError("underlying prices must be positive")
+    if np.any(np.diff(t) <= 0):
+        raise ValueError("the time grid must be strictly increasing")
 
     q, K, kind = option.quantity, option.strike, option.kind
     tau = option.maturity - t
