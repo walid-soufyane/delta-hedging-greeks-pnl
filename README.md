@@ -1,5 +1,7 @@
 # Dynamic Delta Hedging & Greeks P&L Attribution
 
+[![CI](https://github.com/walid-soufyane/delta-hedging-greeks-pnl/actions/workflows/ci.yml/badge.svg)](https://github.com/walid-soufyane/delta-hedging-greeks-pnl/actions/workflows/ci.yml)
+
 A Monte Carlo study of what really happens to an option trader's P&L when they
 delta-hedge in discrete time, with transaction costs, and in a world that is
 not Black–Scholes. Every dollar of P&L is decomposed into Greeks so you can see
@@ -18,20 +20,22 @@ hedging error that comes from rebalancing in discrete time, plus model risk.
 | | |
 |---|---|
 | [`src/dhedge/black_scholes.py`](src/dhedge/black_scholes.py) | Vectorised Black–Scholes price, Δ, Γ, ν, Θ, vanna, volga, implied vol |
-| [`src/dhedge/paths.py`](src/dhedge/paths.py) | GBM, Heston (full-truncation Euler), Merton jump-diffusion, GBM + stochastic implied-vol mark |
-| [`src/dhedge/hedging.py`](src/dhedge/hedging.py) | Discrete hedging engine: time-based or delta-band rebalancing, proportional costs, cash account at r |
-| [`src/dhedge/attribution.py`](src/dhedge/attribution.py) | Step-by-step Greeks P&L decomposition that adds up exactly to the simulated P&L |
+| [`src/dhedge/paths.py`](src/dhedge/paths.py) | GBM, Heston (full-truncation Euler), Merton jump-diffusion, GBM + stochastic implied-vol mark; antithetic variates |
+| [`src/dhedge/hedging.py`](src/dhedge/hedging.py) | Discrete hedging engine: clock, fixed-band or Whalley–Wilmott rebalancing, proportional costs, cash account at r, mark-to-market book value |
+| [`src/dhedge/attribution.py`](src/dhedge/attribution.py) | Step-by-step Greeks P&L decomposition that adds up exactly to the simulated P&L; average and pathwise gamma-rent estimators |
 | [`src/dhedge/risk.py`](src/dhedge/risk.py) | VaR / expected shortfall |
 | [`scripts/run_experiments.py`](scripts/run_experiments.py) | Reproduces every figure and table below |
-| [`tests/`](tests) | 22 unit tests: Greeks vs finite differences, the BS PDE, path moments, hedging identities, exact attribution |
+| [`tests/`](tests) | 43 unit tests: Greeks vs finite differences, the BS PDE, path moments, no-arbitrage identities, exact attribution |
 
 ## Quick start
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-pytest                               # 22 tests, ~3 s
-python scripts/run_experiments.py    # all figures + results/summary.md, ~10 s
+pytest                               # 43 tests, ~5 s
+ruff check .                         # lint (also enforced in CI)
+python scripts/run_experiments.py    # all figures + results/summary.md, ~15 s
+python scripts/run_experiments.py --quick   # smoke run into build/quick/
 ```
 
 ```python
@@ -43,6 +47,7 @@ res = simulate_hedge(S, t, Option(strike=100, maturity=0.25, kind="call", quanti
                      r=0.02, mark_vol=0.20, tc=0.0005)
 print(res.pnl.mean(), res.pnl.std())
 print(attribute(res).summary())                               # P&L by Greek
+print(res.to_frame(path=0).tail())                            # one path: spot, shares, cash, book value
 ```
 
 ---
@@ -172,7 +177,7 @@ spot/vol correlation −0.7) with 5 bp costs, so vega, vanna and volga show up.
   expiry, where gamma is largest and a second-order Taylor expansion over one day breaks down.
 * Net delta P&L is zero to machine precision because the hedge is reset at each step.
 
-### 6. Transaction costs: clock vs delta-band hedging
+### 6. Transaction costs: clock vs delta-band vs Whalley–Wilmott hedging
 
 ![Costs](figures/fig6_costs_frontier.png)
 
@@ -187,7 +192,19 @@ With 10 bp proportional costs, every hedging rule trades residual risk against e
 | band, \|Δ gap\| > 0.10 | **0.519** | **0.287** | 15 |
 
 Band hedging trades when the hedge is actually wrong, not when the clock says so. It reaches lower risk at lower cost with
-half as many trades or fewer. (Whalley & Wilmott (1997) derive the optimal band width.)
+half as many trades or fewer.
+
+**Whalley–Wilmott** goes one step further. Its no-trade band is not fixed but has half-width
+H = (3 e^{−rτ} · tc · S · Γ² / 2γ)^{1/3}, where γ is a risk-aversion parameter. The band is wide where gamma is small,
+because waiting costs little hedging error there, and narrow near the strike close to expiry. Sweeping γ traces a
+frontier that dominates the fixed band everywhere:
+
+| Rule | Hedging error | Expected cost | Trades |
+|---|---|---|---|
+| band, \|Δ gap\| > 0.07 | 0.398 | 0.338 | 25 |
+| Whalley–Wilmott, γ = 1 | **0.366** | **0.329** | 29 |
+| band, \|Δ gap\| > 0.15 | 0.784 | 0.234 | 8 |
+| Whalley–Wilmott, γ = 0.1 | **0.648** | **0.233** | 12 |
 
 ### 7. Model risk: hedging with Black–Scholes in a non-BS world
 
@@ -212,14 +229,19 @@ All three worlds have the same total variance (20% vol). The option is marked an
 
 ## Validation
 
-`pytest` runs 22 tests, including:
+`pytest` runs 43 tests, including:
 
 * Greeks against central finite differences (calls and puts), the Black–Scholes PDE, put-call parity and a textbook price (Hull).
 * GBM, Heston and Merton paths reproduce their analytic mean and variance.
 * A static hedge reproduces the closed-form P&L. Hedging error shrinks about 4× for 16× more rebalances.
 * Hedging at realised vol locks in V(σ_imp) − V(σ_real).
-* With costs, P&L(no cost) − P&L(cost) equals the recorded costs exactly. Band hedging trades less.
-* **The attribution adds up exactly to the simulated P&L** (to 1e-9), and the unexplained term stays small.
+* With costs, P&L(no cost) − P&L(cost) equals the recorded costs exactly. Band hedging trades less, and Whalley–Wilmott
+  has less residual risk than a fixed band at the same expected cost.
+* No-arbitrage identities: long = −short, P&L is linear in quantity, and a hedged synthetic forward (long call + short put)
+  has **exactly zero** P&L on every path, by put-call parity.
+* The pathwise gamma rent ½ΓS²[(dS/S)² − σ²dt] explains the hedged P&L path by path (correlation 0.98).
+* **The attribution adds up exactly to the simulated P&L** (to 1e-9), and so does the mark-to-market book value at every date.
+* Antithetic sampling lowers the standard error of Monte Carlo prices.
 
 ## Limitations and extensions
 
@@ -227,7 +249,6 @@ All three worlds have the same total variance (20% vol). The option is marked an
 * Natural next steps:
   * Heston-consistent hedging (minimum-variance delta, vega hedge with a second option)
   * a smile-aware mark (sticky strike vs sticky delta)
-  * Whalley–Wilmott optimal bands
   * deep hedging (an RL or neural-network hedger) with this engine as the simulator
   * real data (e.g. SPX options) to compare implied vs realised vol carry
 
