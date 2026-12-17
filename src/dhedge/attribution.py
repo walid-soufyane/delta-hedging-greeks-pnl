@@ -99,3 +99,21 @@ def vol_carry_prediction(result: HedgeResult, realized_vol) -> np.ndarray:
     gam = bs.gamma(S[:, :-1], opt.strike, tau, r, result.mark_vol[:, :-1], opt.kind)
     rent = 0.5 * opt.quantity * gam * S[:, :-1] ** 2 * (realized_vol**2 - result.mark_vol[:, :-1] ** 2)
     return (rent * np.diff(t)).sum(axis=1)
+
+
+def realized_gamma_pnl(result: HedgeResult) -> np.ndarray:
+    """Pathwise gamma-rent P&L using the returns each path actually realised.
+
+        P&L ~ sum_i 1/2 q Gamma_i S_i^2 [ (dS_i / S_i)^2 - sigma_imp,i^2 dt_i ]
+
+    Unlike :func:`vol_carry_prediction` (which plugs in a constant expected
+    realised vol), this uses every squared return on the path, so it explains
+    the P&L path by path rather than only on average. What is left over is the
+    third-order and discreteness error of the hedge.
+    """
+    opt, r, t, S = result.option, result.r, result.t, result.S
+    tau = opt.maturity - t[:-1]
+    sig = result.mark_vol[:, :-1]
+    gam = bs.gamma(S[:, :-1], opt.strike, tau, r, sig, opt.kind)
+    ret2 = (np.diff(S, axis=1) / S[:, :-1]) ** 2
+    return (0.5 * opt.quantity * gam * S[:, :-1] ** 2 * (ret2 - sig**2 * np.diff(t))).sum(axis=1)

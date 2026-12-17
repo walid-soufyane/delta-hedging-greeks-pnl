@@ -1,7 +1,8 @@
 import numpy as np
 import pytest
 
-from dhedge import Option, attribute, black_scholes as bs, paths, simulate_hedge, vol_carry_prediction
+from dhedge import (Option, attribute, black_scholes as bs, paths, realized_gamma_pnl, simulate_hedge,
+                    vol_carry_prediction)
 
 S0, K, T, R, SIG = 100.0, 100.0, 0.25, 0.02, 0.2
 
@@ -136,3 +137,15 @@ def test_to_frame_has_one_row_per_date():
     assert len(df) == len(t)
     assert df["spot"].iloc[-1] == S[1, -1]
     assert np.isnan(df["shares"].iloc[-1])
+
+
+def test_realized_gamma_pnl_explains_each_path():
+    """Gamma rent on realised returns explains the hedged P&L path by path."""
+    S, t = _gbm(sigma=0.25, n_steps=63)
+    res = simulate_hedge(S, t, Option(K, T), R, SIG)
+    pred = realized_gamma_pnl(res)
+    assert np.corrcoef(pred, res.pnl)[0, 1] > 0.95
+    # far better than the constant-vol average prediction, which ignores path dispersion
+    resid_path = np.std(res.pnl - pred)
+    resid_avg = np.std(res.pnl - vol_carry_prediction(res, 0.25))
+    assert resid_path < 0.4 * resid_avg
