@@ -116,7 +116,7 @@ def _as_path(x, shape) -> np.ndarray:
 
 
 def simulate_hedge(S: np.ndarray, t: np.ndarray, option: Option, r: float, mark_vol,
-                   hedge_vol=None, rebalance_every: int = 1, band: float | None = None,
+                   hedge_vol=None, rebalance_every: int = 1, band=None,
                    tc: float = 0.0) -> HedgeResult:
     """Delta-hedge ``option`` along every path of ``S``.
 
@@ -129,6 +129,9 @@ def simulate_hedge(S: np.ndarray, t: np.ndarray, option: Option, r: float, mark_
     rebalance_every : decision dates are every ``rebalance_every`` grid steps.
     band : if given, on a decision date the hedge is only adjusted when the gap
         between held and target shares exceeds ``band`` (delta-band hedging).
+        A scalar, or a ``(P, N)`` array for a state-dependent band such as
+        :func:`whalley_wilmott_band`. When the band is breached the hedge is
+        reset fully to the target delta.
     tc : proportional transaction cost, as a fraction of traded notional.
     """
     S = np.atleast_2d(np.asarray(S, float))
@@ -149,6 +152,7 @@ def simulate_hedge(S: np.ndarray, t: np.ndarray, option: Option, r: float, mark_
         raise ValueError("the time grid must be strictly increasing")
 
     q, K, kind = option.quantity, option.strike, option.kind
+    band_arr = None if band is None else _as_path(band, (P, N))
     tau = option.maturity - t
     mark = _as_path(mark_vol, (P, M))
     hvol = mark if hedge_vol is None else _as_path(hedge_vol, (P, M))
@@ -169,7 +173,7 @@ def simulate_hedge(S: np.ndarray, t: np.ndarray, option: Option, r: float, mark_
     for i in range(N):
         if i % rebalance_every == 0:
             gap = target[:, i] - h
-            do = np.ones(P, bool) if (band is None or i == 0) else np.abs(gap) > band
+            do = np.ones(P, bool) if (band_arr is None or i == 0) else np.abs(gap) > band_arr[:, i]
             trade = np.where(do, gap, 0.0)
             costs[:, i] = tc * np.abs(trade) * S[:, i]
             c = c - trade * S[:, i] - costs[:, i]
@@ -182,3 +186,26 @@ def simulate_hedge(S: np.ndarray, t: np.ndarray, option: Option, r: float, mark_
     costs[:, -1] = tc * np.abs(h) * S[:, -1]
     pnl = V[:, -1] + h * S[:, -1] + c - costs[:, -1]
     return HedgeResult(option, r, t, S, np.array(mark), V, hedge, cash, costs, traded, pnl)
+
+
+def whalley_wilmott_band(S: np.ndarray, t: np.ndarray, option: Option, r: float, sigma,
+                         tc: float, risk_aversion: float) -> np.ndarray:
+    """Whalley & Wilmott (1997) asymptotically optimal no-trade band, ``(P, N)``.
+
+    Half-width, in shares, of the band around the target delta:
+
+        H = ( 3 e^{-r (T - t)} tc S Gamma^2 / (2 risk_aversion) )^{1/3}
+
+    with ``Gamma`` the gamma of the whole option position. The band is wide
+    where gamma is small (little hedging error from waiting) and when costs
+    are high, and shrinks as risk aversion grows. It only uses information
+    available at ``t_i`` (spot and Greeks at that date).
+    """
+    S = np.atleast_2d(np.asarray(S, float))
+    t = np.asarray(t, float)
+    if risk_aversion <= 0:
+        raise ValueError("risk_aversion must be positive")
+    tau = option.maturity - t[:-1]
+    sig = _as_path(sigma, S.shape)[:, :-1]
+    gam = option.quantity * bs.gamma(S[:, :-1], option.strike, tau, r, sig, option.kind)
+    return np.cbrt(3.0 * np.exp(-r * tau) * tc * S[:, :-1] * gam**2 / (2.0 * risk_aversion))

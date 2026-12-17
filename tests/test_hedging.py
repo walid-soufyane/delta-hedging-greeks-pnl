@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from dhedge import (Option, attribute, black_scholes as bs, paths, realized_gamma_pnl, simulate_hedge,
-                    vol_carry_prediction)
+                    vol_carry_prediction, whalley_wilmott_band)
 
 S0, K, T, R, SIG = 100.0, 100.0, 0.25, 0.02, 0.2
 
@@ -149,3 +149,34 @@ def test_realized_gamma_pnl_explains_each_path():
     resid_path = np.std(res.pnl - pred)
     resid_avg = np.std(res.pnl - vol_carry_prediction(res, 0.25))
     assert resid_path < 0.4 * resid_avg
+
+
+def test_whalley_wilmott_band_shape_and_monotonicity():
+    S, t = _gbm(n_paths=50)
+    opt = Option(K, T)
+    tight = whalley_wilmott_band(S, t, opt, R, SIG, tc=1e-3, risk_aversion=10.0)
+    loose = whalley_wilmott_band(S, t, opt, R, SIG, tc=1e-3, risk_aversion=0.1)
+    assert tight.shape == (50, len(t) - 1)
+    assert np.all(tight >= 0) and np.all(loose >= tight)
+    live = tight > 1e-12  # deep OTM gamma underflows to 0
+    assert np.allclose(loose[live] / tight[live], 100 ** (1 / 3))  # H scales like risk_aversion^(-1/3)
+
+
+def test_state_dependent_band_matches_scalar_band():
+    S, t = _gbm(n_paths=300)
+    opt = Option(K, T)
+    a = simulate_hedge(S, t, opt, R, SIG, band=0.05, tc=1e-3)
+    b = simulate_hedge(S, t, opt, R, SIG, band=np.full((300, len(t) - 1), 0.05), tc=1e-3)
+    assert np.allclose(a.pnl, b.pnl)
+
+
+def test_whalley_wilmott_beats_fixed_band_at_similar_cost():
+    S, t = _gbm(n_steps=256, n_paths=3000, seed=9)
+    opt = Option(K, T)
+    ww = simulate_hedge(S, t, opt, R, SIG, tc=1e-3,
+                        band=whalley_wilmott_band(S, t, opt, R, SIG, tc=1e-3, risk_aversion=1.0))
+    risk_ww, cost_ww = (ww.pnl + ww.total_costs).std(), ww.total_costs.mean()
+    # find the fixed band with the closest expected cost and compare the residual risk
+    fixed = [simulate_hedge(S, t, opt, R, SIG, tc=1e-3, band=b) for b in np.linspace(0.005, 0.3, 40)]
+    best = min(fixed, key=lambda f: abs(f.total_costs.mean() - cost_ww))
+    assert risk_ww < (best.pnl + best.total_costs).std()
