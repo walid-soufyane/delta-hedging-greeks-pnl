@@ -180,3 +180,40 @@ def test_whalley_wilmott_beats_fixed_band_at_similar_cost():
     fixed = [simulate_hedge(S, t, opt, R, SIG, tc=1e-3, band=b) for b in np.linspace(0.005, 0.3, 40)]
     best = min(fixed, key=lambda f: abs(f.total_costs.mean() - cost_ww))
     assert risk_ww < (best.pnl + best.total_costs).std()
+
+
+# --- symmetry and no-arbitrage identities ------------------------------------
+
+def test_long_is_mirror_of_short_without_costs():
+    S, t = _gbm(n_paths=500)
+    short = simulate_hedge(S, t, Option(K, T, "call", -1.0), R, SIG, rebalance_every=5)
+    long_ = simulate_hedge(S, t, Option(K, T, "call", +1.0), R, SIG, rebalance_every=5)
+    assert np.allclose(long_.pnl, -short.pnl)
+
+
+def test_pnl_scales_linearly_with_quantity():
+    S, t = _gbm(n_paths=500)
+    one = simulate_hedge(S, t, Option(K, T, "put", -1.0), R, SIG, tc=1e-3)
+    three = simulate_hedge(S, t, Option(K, T, "put", -3.0), R, SIG, tc=1e-3)
+    assert np.allclose(three.pnl, 3 * one.pnl)
+
+
+@pytest.mark.parametrize("every", [1, 7, 63])
+def test_hedged_synthetic_forward_has_zero_pnl(every):
+    """Long call + short put = forward, whose delta is exactly 1: the hedged book is riskless.
+
+    Put-call parity makes the combined P&L zero on every path, whatever the
+    rebalancing frequency and whatever the vol the stock actually realises.
+    """
+    S, t = _gbm(sigma=0.45, n_paths=500)
+    call = simulate_hedge(S, t, Option(K, T, "call", +1.0), R, SIG, rebalance_every=every)
+    put = simulate_hedge(S, t, Option(K, T, "put", -1.0), R, SIG, rebalance_every=every)
+    assert np.allclose(call.pnl + put.pnl, 0.0, atol=1e-9)
+
+
+def test_band_zero_is_identical_to_continuous_rebalancing():
+    S, t = _gbm(n_paths=300)
+    opt = Option(K, T)
+    every = simulate_hedge(S, t, opt, R, SIG, tc=1e-3)
+    band0 = simulate_hedge(S, t, opt, R, SIG, tc=1e-3, band=0.0)
+    assert np.allclose(every.pnl, band0.pnl)
