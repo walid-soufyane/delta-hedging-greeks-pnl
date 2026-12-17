@@ -1,0 +1,90 @@
+import numpy as np
+import pytest
+
+from dhedge import Option, attribute, black_scholes as bs, paths, simulate_hedge, vol_carry_prediction
+
+S0, K, T, R, SIG = 100.0, 100.0, 0.25, 0.02, 0.2
+
+
+def _gbm(sigma=SIG, n_steps=252, n_paths=4000, seed=0):
+    return paths.gbm(S0, 0.05, sigma, T, n_steps, n_paths, rng=seed), paths.time_grid(T, n_steps)
+
+
+def test_unhedged_equals_payoff_minus_premium():
+    """A static hedge (only traded at t0) leaves premium + initial-delta stock P&L - payoff."""
+    S, t = _gbm(n_paths=10)
+    opt = Option(K, T, "call", quantity=-1.0)
+    res = simulate_hedge(S, t, opt, R, SIG, rebalance_every=10_000)  # only trades at t0
+    premium = float(bs.price(S0, K, T, R, SIG))
+    d0 = float(bs.delta(S0, K, T, R, SIG))
+    expected = premium * np.exp(R * T) - np.maximum(S[:, -1] - K, 0) + d0 * (S[:, -1] - S0 * np.exp(R * T))
+    assert np.allclose(res.pnl, expected)
+
+
+def test_hedge_error_is_centred_and_shrinks_with_frequency():
+    S, t = _gbm(n_steps=256)
+    opt = Option(K, T)
+    stds = []
+    for k in (16, 4, 1):
+        res = simulate_hedge(S, t, opt, R, SIG, rebalance_every=k)
+        assert abs(res.pnl.mean()) < 4 * res.pnl.std() / np.sqrt(len(res.pnl)) + 0.01
+        stds.append(res.pnl.std())
+    assert stds[0] > stds[1] > stds[2]
+    # 16x more rebalancing should cut the error by about 4x (1/sqrt(N) law)
+    assert stds[0] / stds[2] == pytest.approx(4.0, rel=0.2)
+
+
+def test_hedging_at_realised_vol_locks_in_price_difference():
+    """Sell at implied 30%, hedge with the true 20% vol: P&L ~ V(30%) - V(20%), almost riskless."""
+    S, t = _gbm(sigma=0.2, n_steps=500)
+    opt = Option(K, T, quantity=-1.0)
+    res = simulate_hedge(S, t, opt, R, mark_vol=0.30, hedge_vol=0.20)
+    locked = float(bs.price(S0, K, T, R, 0.30) - bs.price(S0, K, T, R, 0.20)) * np.exp(R * T)
+    assert res.pnl.mean() == pytest.approx(locked, rel=0.02)
+    assert res.pnl.std() < 0.1 * locked
+
+
+def test_short_option_loses_when_realised_above_implied():
+    S, t = _gbm(sigma=0.30)
+    res = simulate_hedge(S, t, Option(K, T, quantity=-1.0), R, SIG)
+    pred = vol_carry_prediction(res, realized_vol=0.30)
+    assert res.pnl.mean() < 0
+    assert res.pnl.mean() == pytest.approx(pred.mean(), rel=0.1)
+
+
+def test_transaction_costs_reduce_pnl_and_band_trades_less():
+    S, t = _gbm(n_paths=1000)
+    opt = Option(K, T)
+    free = simulate_hedge(S, t, opt, R, SIG)
+    costly = simulate_hedge(S, t, opt, R, SIG, tc=0.001)
+    banded = simulate_hedge(S, t, opt, R, SIG, tc=0.001, band=0.05)
+    assert np.allclose(free.costs, 0)
+    assert costly.pnl.mean() < free.pnl.mean()
+    assert np.allclose(free.pnl - costly.pnl, costly.total_costs)
+    assert banded.n_trades.mean() < costly.n_trades.mean()
+    assert banded.total_costs.mean() < costly.total_costs.mean()
+
+
+def test_attribution_sums_exactly_to_pnl():
+    S, iv = paths.gbm_with_implied_vol(S0, 0.0, 0.2, 0.2, 0.2, 3.0, 0.8, -0.7, T, 252, 2000, rng=5)
+    t = paths.time_grid(T, 252)
+    res = simulate_hedge(S, t, Option(K, T, "put", quantity=2.0), R, mark_vol=iv, rebalance_every=4, tc=5e-4)
+    tot = attribute(res).totals()
+    assert np.allclose(tot["total"], res.pnl, atol=1e-9)
+
+
+def test_attribution_unexplained_is_small():
+    S, iv = paths.gbm_with_implied_vol(S0, 0.0, 0.2, 0.2, 0.2, 3.0, 0.8, -0.7, T, 252, 2000, rng=6)
+    t = paths.time_grid(T, 252)
+    res = simulate_hedge(S, t, Option(K, T), R, mark_vol=iv)
+    tot = attribute(res).totals()
+    assert tot["unexplained"].std() < 0.1 * tot["gamma"].std()
+    assert tot["unexplained"].std() < 0.1 * tot["vega"].std()
+    # with daily-or-finer hedging at the mark vol, net delta P&L is zero by construction
+    assert np.allclose(tot["net_delta"], 0, atol=1e-10)
+
+
+def test_rejects_mismatched_grid():
+    S, t = _gbm(n_paths=5)
+    with pytest.raises(ValueError):
+        simulate_hedge(S, t, Option(K, 2 * T), R, SIG)
