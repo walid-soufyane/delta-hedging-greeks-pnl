@@ -18,6 +18,16 @@ def _rng(rng) -> np.random.Generator:
     return rng if isinstance(rng, np.random.Generator) else np.random.default_rng(rng)
 
 
+def _normals(rng: np.random.Generator, shape: tuple[int, int], antithetic: bool) -> np.ndarray:
+    """Standard normals; with ``antithetic`` the second half of paths mirrors the first."""
+    if not antithetic:
+        return rng.standard_normal(shape)
+    if shape[0] % 2:
+        raise ValueError("antithetic sampling needs an even number of paths")
+    half = rng.standard_normal((shape[0] // 2, shape[1]))
+    return np.concatenate([half, -half])
+
+
 def _from_log_increments(x0: float, log_inc: np.ndarray) -> np.ndarray:
     out = np.empty((log_inc.shape[0], log_inc.shape[1] + 1))
     out[:, 0] = x0
@@ -26,11 +36,15 @@ def _from_log_increments(x0: float, log_inc: np.ndarray) -> np.ndarray:
 
 
 def gbm(S0: float, mu: float, sigma: float, T: float, n_steps: int, n_paths: int,
-        rng=None) -> np.ndarray:
-    """Geometric Brownian motion, simulated exactly in log space."""
+        rng=None, antithetic: bool = False) -> np.ndarray:
+    """Geometric Brownian motion, simulated exactly in log space.
+
+    With ``antithetic=True`` paths come in mirrored pairs (Z, -Z), which
+    reduces the variance of Monte Carlo estimates of monotone payoffs.
+    """
     rng = _rng(rng)
     dt = T / n_steps
-    z = rng.standard_normal((n_paths, n_steps))
+    z = _normals(rng, (n_paths, n_steps), antithetic)
     return _from_log_increments(S0, (mu - 0.5 * sigma**2) * dt + sigma * np.sqrt(dt) * z)
 
 
@@ -56,7 +70,8 @@ def heston(S0: float, v0: float, mu: float, kappa: float, theta: float, xi: floa
 
 
 def merton_jump(S0: float, mu: float, sigma: float, lam: float, jump_mean: float,
-                jump_std: float, T: float, n_steps: int, n_paths: int, rng=None) -> np.ndarray:
+                jump_std: float, T: float, n_steps: int, n_paths: int, rng=None,
+                antithetic: bool = False) -> np.ndarray:
     """Merton jump-diffusion: GBM plus compound-Poisson lognormal jumps.
 
     The drift is compensated so that ``E[S_T] = S0 exp(mu T)``. Total annual
@@ -65,7 +80,7 @@ def merton_jump(S0: float, mu: float, sigma: float, lam: float, jump_mean: float
     rng = _rng(rng)
     dt = T / n_steps
     k = np.exp(jump_mean + 0.5 * jump_std**2) - 1.0
-    z = rng.standard_normal((n_paths, n_steps))
+    z = _normals(rng, (n_paths, n_steps), antithetic)  # jumps are not mirrored
     n_jumps = rng.poisson(lam * dt, (n_paths, n_steps))
     jumps = n_jumps * jump_mean + np.sqrt(n_jumps) * jump_std * rng.standard_normal((n_paths, n_steps))
     log_inc = (mu - 0.5 * sigma**2 - lam * k) * dt + sigma * np.sqrt(dt) * z + jumps
