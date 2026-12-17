@@ -14,13 +14,22 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.ticker  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.ticker  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from dhedge import (Option, attribute, black_scholes as bs, expected_shortfall,  # noqa: E402
-                    paths, simulate_hedge, value_at_risk, vol_carry_prediction, whalley_wilmott_band)
+from dhedge import (  # noqa: E402
+    Option,
+    attribute,
+    expected_shortfall,
+    paths,
+    simulate_hedge,
+    value_at_risk,
+    vol_carry_prediction,
+    whalley_wilmott_band,
+)
+from dhedge import black_scholes as bs
 
 ROOT = Path(__file__).resolve().parents[1]
 FIG, RES = ROOT / "figures", ROOT / "results"
@@ -54,15 +63,18 @@ def step_hist(ax, x, bins, color, label):
 
 
 # =============================================================================
+TITLES = ("Delta  ∂V/∂S", "Gamma  ∂²V/∂S²", "Vega  ∂V/∂σ", "Theta  ∂V/∂t (per year)")
+
+
 def exp_greeks():
     """Fig 1: the Greeks of a call as functions of spot, for three maturities."""
     S = np.linspace(70, 130, 400)
     fig, axes = plt.subplots(2, 2, figsize=(9, 6), sharex=True)
     for tau, label, c in ((0.5, "6 months", BLUE), (0.25, "3 months", ORANGE), (0.05, "2.5 weeks", AQUA)):
         g = bs.greeks(S, K, tau, R, SIG_IMP)
-        for ax, key in zip(axes.flat, ("delta", "gamma", "vega", "theta")):
+        for ax, key in zip(axes.flat, ("delta", "gamma", "vega", "theta"), strict=True):
             ax.plot(S, g[key], color=c, label=label)
-    for ax, title in zip(axes.flat, ("Delta  ∂V/∂S", "Gamma  ∂²V/∂S²", "Vega  ∂V/∂σ", "Theta  ∂V/∂t (per year)")):
+    for ax, title in zip(axes.flat, TITLES, strict=True):
         ax.set_title(title)
         ax.axvline(K, color=INK2, lw=0.8, ls=":")
     for ax in axes[1]:
@@ -93,7 +105,7 @@ def exp_frequency(n_paths):
 
     fig, (a, b) = plt.subplots(1, 2, figsize=(10, 4))
     bins = np.linspace(-3, 3, 121)
-    for (n, pnl), c in zip(keep.items(), (BLUE, ORANGE, AQUA)):
+    for (n, pnl), c in zip(keep.items(), (BLUE, ORANGE, AQUA), strict=True):
         step_hist(a, pnl, bins, c, f"{n} rebalances")
     a.set_title("P&L of a hedged short call")
     a.set_xlabel(r"Terminal P&L (\$; premium received ≈ \$4.2)")
@@ -123,7 +135,7 @@ def exp_vol_carry(n_paths):
     rows = []
     fig, (a, b) = plt.subplots(1, 2, figsize=(10, 4))
     bins = np.linspace(-4, 3, 141)
-    for i, (sig, c) in enumerate(zip((0.15, 0.20, 0.25), (BLUE, ORANGE, AQUA))):
+    for i, (sig, c) in enumerate(zip((0.15, 0.20, 0.25), (BLUE, ORANGE, AQUA), strict=True)):
         S = paths.gbm(S0, MU, sig, T, DAYS, n_paths, rng=10 + i)
         res = simulate_hedge(S, t, opt, R, SIG_IMP)
         pred = vol_carry_prediction(res, sig)
@@ -173,8 +185,8 @@ def exp_hedge_vol(n_paths):
     ax.legend(loc="upper left", fontsize=9)
     save(fig, "fig4_hedge_vol_choice.png")
     df = pd.DataFrame([
-        {"hedge_vol": "implied 25%", "mean_pnl": at_imp.pnl.mean(), "std_pnl": at_imp.pnl.std(), "p_loss": (at_imp.pnl < 0).mean()},
-        {"hedge_vol": "realised 20%", "mean_pnl": at_real.pnl.mean(), "std_pnl": at_real.pnl.std(), "p_loss": (at_real.pnl < 0).mean()},
+        {"hedge_vol": name, "mean_pnl": r.pnl.mean(), "std_pnl": r.pnl.std(), "p_loss": (r.pnl < 0).mean()}
+        for name, r in (("implied 25%", at_imp), ("realised 20%", at_real))
     ])
     df.to_csv(RES / "hedge_vol_choice.csv", index=False)
     return df, locked
@@ -197,8 +209,10 @@ def exp_attribution(n_paths):
     i = int(near_atm[np.argsort(np.abs(iv[near_atm, -1] - iv[near_atm, 0]))[int(0.9 * len(near_atm))]])
     days = np.arange(1, DAYS + 1)
     other = sum(att.cumulative(k)[i] for k in ("vanna", "volga", "unexplained", "financing", "costs", "delta", "hedge"))
-    series = [("gamma", att.cumulative("gamma")[i], BLUE), ("theta", att.cumulative("theta")[i], ORANGE),
-              ("vega", att.cumulative("vega")[i], AQUA), ("vanna + volga + financing + costs + residual", other, YELLOW)]
+    series = [("gamma", att.cumulative("gamma")[i], BLUE),
+              ("theta", att.cumulative("theta")[i], ORANGE),
+              ("vega", att.cumulative("vega")[i], AQUA),
+              ("vanna + volga + financing + costs + residual", other, YELLOW)]
     total = sum(att.cumulative(k)[i] for k in att.steps)
 
     fig, (a, b) = plt.subplots(1, 2, figsize=(11, 4.2), gridspec_kw={"width_ratios": [1.3, 1]})
@@ -229,6 +243,11 @@ def exp_attribution(n_paths):
 
 
 # =============================================================================
+def _frontier_row(rule, param, res):
+    return {"rule": rule, "param": param, "risk": (res.pnl + res.total_costs).std(),
+            "cost": res.total_costs.mean(), "trades": res.n_trades.mean(), "pnl_std": res.pnl.std()}
+
+
 def exp_costs(n_paths):
     """Fig 6: transaction costs vs hedging error, time-based vs delta-band."""
     N = 256
@@ -239,17 +258,14 @@ def exp_costs(n_paths):
     rows = []
     for k in (1, 2, 4, 8, 16, 32, 64):
         res = simulate_hedge(S, t, opt, R, SIG_IMP, rebalance_every=k, tc=tc)
-        rows.append({"rule": "time", "param": f"every {k} steps", "risk": (res.pnl + res.total_costs).std(),
-                     "cost": res.total_costs.mean(), "trades": res.n_trades.mean(), "pnl_std": res.pnl.std()})
+        rows.append(_frontier_row("time", f"every {k} steps", res))
     for band in (0.005, 0.01, 0.02, 0.04, 0.07, 0.1, 0.15, 0.2):
         res = simulate_hedge(S, t, opt, R, SIG_IMP, band=band, tc=tc)
-        rows.append({"rule": "band", "param": f"|Δ gap| > {band}", "risk": (res.pnl + res.total_costs).std(),
-                     "cost": res.total_costs.mean(), "trades": res.n_trades.mean(), "pnl_std": res.pnl.std()})
+        rows.append(_frontier_row("band", f"|Δ gap| > {band}", res))
     for gamma_ra in (30.0, 10.0, 3.0, 1.0, 0.3, 0.1, 0.03, 0.01):
         ww = whalley_wilmott_band(S, t, opt, R, SIG_IMP, tc=tc, risk_aversion=gamma_ra)
         res = simulate_hedge(S, t, opt, R, SIG_IMP, band=ww, tc=tc)
-        rows.append({"rule": "whalley-wilmott", "param": f"risk aversion {gamma_ra}", "risk": (res.pnl + res.total_costs).std(),
-                     "cost": res.total_costs.mean(), "trades": res.n_trades.mean(), "pnl_std": res.pnl.std()})
+        rows.append(_frontier_row("whalley-wilmott", f"risk aversion {gamma_ra}", res))
     df = pd.DataFrame(rows)
 
     fig, ax = plt.subplots(figsize=(7, 4.2))
@@ -279,13 +295,14 @@ def exp_model_risk(n_paths):
     sig_diff = np.sqrt(SIG_IMP**2 - lam * (jm**2 + js**2))  # match total variance to 20% vol
     worlds = {
         "GBM (σ = 20%)": paths.gbm(S0, MU, SIG_IMP, T, N, n_paths, rng=50),
-        "Heston (ρ = −0.7, ξ = 0.6)": paths.heston(S0, SIG_IMP**2, MU, 2.0, SIG_IMP**2, 0.6, -0.7, T, N, n_paths, rng=51)[0],
+        "Heston (ρ = −0.7, ξ = 0.6)": paths.heston(S0, SIG_IMP**2, MU, 2.0, SIG_IMP**2, 0.6, -0.7,
+                                                   T, N, n_paths, rng=51)[0],
         "Merton jumps (1 / yr, −8% avg)": paths.merton_jump(S0, MU, sig_diff, lam, jm, js, T, N, n_paths, rng=52),
     }
     rows = []
     fig, ax = plt.subplots(figsize=(7.5, 4.2))
     bins = np.linspace(-14, 4.5, 186)
-    for (name, S), c in zip(worlds.items(), (BLUE, ORANGE, AQUA)):
+    for (name, S), c in zip(worlds.items(), (BLUE, ORANGE, AQUA), strict=True):
         res = simulate_hedge(S, t, opt, R, SIG_IMP)
         p = res.pnl
         rows.append({"world": name, "mean": p.mean(), "std": p.std(),
@@ -318,16 +335,24 @@ def main():
     FIG.mkdir(exist_ok=True)
     RES.mkdir(exist_ok=True)
 
-    print("1/7 Greeks"); exp_greeks()
-    print("2/7 rebalancing frequency"); freq, slope = exp_frequency(P)
-    print("3/7 realised vs implied vol"); carry = exp_vol_carry(P)
-    print("4/7 hedge-vol choice"); hv, locked = exp_hedge_vol(P // 2)
-    print("5/7 Greeks P&L attribution"); att, corr = exp_attribution(P)
-    print("6/7 transaction costs"); costs = exp_costs(P // 2)
-    print("7/7 model risk"); risk = exp_model_risk(P)
+    print("1/7 Greeks")
+    exp_greeks()
+    print("2/7 rebalancing frequency")
+    freq, slope = exp_frequency(P)
+    print("3/7 realised vs implied vol")
+    carry = exp_vol_carry(P)
+    print("4/7 hedge-vol choice")
+    hv, locked = exp_hedge_vol(P // 2)
+    print("5/7 Greeks P&L attribution")
+    att, corr = exp_attribution(P)
+    print("6/7 transaction costs")
+    costs = exp_costs(P // 2)
+    print("7/7 model risk")
+    risk = exp_model_risk(P)
 
     out = [f"# Results ({P:,} paths{' — QUICK RUN' if args.quick else ''})\n",
-           "Generated by `scripts/run_experiments.py`. Short ATM call, S0 = K = 100, T = 3 months, r = 2%, implied vol 20%.\n",
+           "Generated by `scripts/run_experiments.py`. "
+           "Short ATM call, S0 = K = 100, T = 3 months, r = 2%, implied vol 20%.\n",
            f"## Rebalancing frequency (fitted slope of log std vs log N: {slope:.3f})\n", freq.to_string(index=False),
            "\n## Realised vs implied vol (daily hedging)\n", carry.to_string(index=False),
            f"\n## Hedge-vol choice (locked-in profit V(25%) - V(20%) = {locked:.4f})\n", hv.to_string(index=False),

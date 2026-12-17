@@ -1,8 +1,16 @@
 import numpy as np
 import pytest
 
-from dhedge import (Option, attribute, black_scholes as bs, paths, realized_gamma_pnl, simulate_hedge,
-                    vol_carry_prediction, whalley_wilmott_band)
+from dhedge import (
+    Option,
+    attribute,
+    paths,
+    realized_gamma_pnl,
+    simulate_hedge,
+    vol_carry_prediction,
+    whalley_wilmott_band,
+)
+from dhedge import black_scholes as bs
 
 S0, K, T, R, SIG = 100.0, 100.0, 0.25, 0.02, 0.2
 

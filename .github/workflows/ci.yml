@@ -20,6 +20,8 @@ jobs:
           cache: pip
       - name: Install
         run: pip install -e ".[dev]"
+      - name: Lint
+        run: ruff check .
       - name: Unit tests
         run: pytest -q
       - name: Experiments smoke run
