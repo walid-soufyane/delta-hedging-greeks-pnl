@@ -75,6 +75,38 @@ class HedgeResult:
         growth = np.exp(self.r * (self.t[-1] - self.t))
         return (self.costs * growth).sum(axis=1)
 
+    def portfolio_value(self) -> np.ndarray:
+        """Mark-to-market value of the whole book at each date, ``(P, N+1)``.
+
+        Column ``i`` is the value just before trading at ``t_i`` (after the
+        cash account has accrued interest); the last column is net of the
+        final unwind cost, so it equals :attr:`pnl`.
+        """
+        growth = np.exp(self.r * np.diff(self.t))
+        out = np.empty_like(self.option_value)
+        out[:, 0] = 0.0
+        out[:, 1:] = self.option_value[:, 1:] + self.hedge * self.S[:, 1:] + self.cash * growth
+        out[:, -1] -= self.costs[:, -1]
+        return out
+
+    def to_frame(self, path: int = 0):
+        """One path as a :class:`pandas.DataFrame`, one row per date (for inspection/plots)."""
+        import pandas as pd
+
+        n = len(self.t) - 1
+        pad = lambda x: np.append(x, np.nan)  # noqa: E731  (no trading decision at T)
+        return pd.DataFrame({
+            "t": self.t,
+            "spot": self.S[path],
+            "mark_vol": self.mark_vol[path],
+            "option_value": self.option_value[path],
+            "shares": pad(self.hedge[path]),
+            "cash": pad(self.cash[path]),
+            "traded": np.append(self.traded[path], False),
+            "cost": self.costs[path],
+            "portfolio_value": self.portfolio_value()[path],
+        }, index=pd.RangeIndex(n + 1, name="step"))
+
 
 def _as_path(x, shape) -> np.ndarray:
     arr = np.asarray(x, float)

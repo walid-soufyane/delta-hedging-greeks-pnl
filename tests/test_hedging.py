@@ -110,3 +110,29 @@ def test_engine_rejects_bad_inputs():
         simulate_hedge(-S, t, opt, R, SIG)
     with pytest.raises(ValueError):
         simulate_hedge(S, t, opt, R, SIG, rebalance_every=0)
+
+
+def test_portfolio_value_starts_at_zero_and_ends_at_pnl():
+    S, t = _gbm(n_paths=200)
+    res = simulate_hedge(S, t, Option(K, T), R, SIG, rebalance_every=3, tc=1e-3)
+    pv = res.portfolio_value()
+    assert pv.shape == S.shape
+    assert np.all(pv[:, 0] == 0)
+    assert np.allclose(pv[:, -1], res.pnl)
+
+
+def test_portfolio_value_steps_match_attribution():
+    S, t = _gbm(n_paths=200)
+    res = simulate_hedge(S, t, Option(K, T, "put", 3.0), R, SIG, tc=1e-3)
+    pv = res.portfolio_value()
+    steps = sum(attribute(res).steps.values())
+    # between dates, the book value moves by the step P&L
+    assert np.allclose(np.cumsum(steps, axis=1)[:, :-1], pv[:, 1:-1])
+
+
+def test_to_frame_has_one_row_per_date():
+    S, t = _gbm(n_paths=3)
+    df = simulate_hedge(S, t, Option(K, T), R, SIG).to_frame(path=1)
+    assert len(df) == len(t)
+    assert df["spot"].iloc[-1] == S[1, -1]
+    assert np.isnan(df["shares"].iloc[-1])
